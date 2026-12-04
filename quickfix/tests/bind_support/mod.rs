@@ -2,6 +2,7 @@
 //! whose session lists the addresses it may log on from (`AllowedRemoteAddresses`), shared by the
 //! `acceptor_bind` and `allowed_addresses` cucumber suites.
 
+use std::io::{ErrorKind, Read};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -124,9 +125,37 @@ fn session_items(port: u16) -> Result<Dictionary, QuickFixError> {
 pub fn start_gateway(port: u16, sessions: &[(&str, &str)]) -> Result<Engine, QuickFixError> {
     let sessions = sessions
         .iter()
-        .map(|(broker, host)| ((*broker).to_owned(), Some((*host).to_owned()), None))
+        .map(|(broker, host)| GatewaySession {
+            broker: (*broker).to_owned(),
+            host: Some((*host).to_owned()),
+            ..GatewaySession::default()
+        })
         .collect();
     gateway(port, sessions)
+}
+
+/// Starts a gateway with one session for `broker` on `port`, whose port caps its connections
+/// (`SocketAcceptMaxConnections`) and gives a new connection seconds to log on
+/// (`SocketAcceptLogonTimeout`), each when set (KRX fork, V1 16; S-5).
+///
+/// # Errors
+///
+/// What QuickFIX refuses while building or starting the acceptor.
+pub fn start_gateway_limited(
+    port: u16,
+    broker: &str,
+    max_connections: Option<u32>,
+    logon_timeout: Option<u32>,
+) -> Result<Engine, QuickFixError> {
+    gateway(
+        port,
+        vec![GatewaySession {
+            broker: broker.to_owned(),
+            max_connections,
+            logon_timeout,
+            ..GatewaySession::default()
+        }],
+    )
 }
 
 /// Starts a gateway with one session for `broker` on `port`, which may log on only from the
@@ -142,12 +171,27 @@ pub fn start_gateway_allowing(
 ) -> Result<Engine, QuickFixError> {
     gateway(
         port,
-        vec![(broker.to_owned(), None, Some(allowed.to_owned()))],
+        vec![GatewaySession {
+            broker: broker.to_owned(),
+            allowed: Some(allowed.to_owned()),
+            ..GatewaySession::default()
+        }],
     )
 }
 
-/// A gateway session: its broker, `SocketAcceptHost` and `AllowedRemoteAddresses`, when set.
-type GatewaySession = (String, Option<String>, Option<String>);
+/// A gateway session: its broker, and its port's settings, each when set.
+#[derive(Debug, Default)]
+struct GatewaySession {
+    broker: String,
+    /// `SocketAcceptHost`
+    host: Option<String>,
+    /// `AllowedRemoteAddresses`
+    allowed: Option<String>,
+    /// `SocketAcceptMaxConnections`
+    max_connections: Option<u32>,
+    /// `SocketAcceptLogonTimeout`
+    logon_timeout: Option<u32>,
+}
 
 fn gateway(port: u16, sessions: Vec<GatewaySession>) -> Result<Engine, QuickFixError> {
     Engine::spawn(
@@ -158,15 +202,21 @@ fn gateway(port: u16, sessions: Vec<GatewaySession>) -> Result<Engine, QuickFixE
                 None,
                 Dictionary::try_from_items(&[&ConnectionType::Acceptor])?,
             )?;
-            for (broker, host, allowed) in sessions {
+            for session in sessions {
                 let mut items = session_items(*port)?;
-                if let Some(host) = host {
+                if let Some(host) = &session.host {
                     SocketAcceptHost(host).apply_param(&mut items)?;
                 }
-                if let Some(allowed) = allowed {
+                if let Some(allowed) = &session.allowed {
                     AllowedRemoteAddresses(allowed).apply_param(&mut items)?;
                 }
-                let session = SessionId::try_new("FIX.4.4", "GATEWAY", broker, "")?;
+                if let Some(cap) = session.max_connections {
+                    SocketAcceptMaxConnections(cap).apply_param(&mut items)?;
+                }
+                if let Some(seconds) = session.logon_timeout {
+                    SocketAcceptLogonTimeout(seconds).apply_param(&mut items)?;
+                }
+                let session = SessionId::try_new("FIX.4.4", "GATEWAY", &session.broker, "")?;
                 settings.set(Some(&session), items)?;
             }
             let acceptor = Acceptor::try_new(
@@ -243,6 +293,28 @@ pub fn other_local_address() -> Option<Ipv4Addr> {
         return routed;
     }
     Some(Ipv4Addr::new(127, 0, 0, 2))
+}
+
+/// Whether the gateway closes `stream`, which sends nothing, within `timeout`.
+pub fn closed_within(stream: &mut TcpStream, timeout: Duration) -> bool {
+    let start = Instant::now();
+    let mut buffer = [0_u8; 256];
+    while start.elapsed() < timeout {
+        if stream
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .is_err()
+        {
+            return true;
+        }
+        match stream.read(&mut buffer) {
+            Ok(0) => return true,
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+            Err(error) if error.kind() == ErrorKind::TimedOut => {}
+            Err(_) => return true,
+        }
+    }
+    false
 }
 
 /// Whether a TCP connection to `address:port` is accepted within a second.

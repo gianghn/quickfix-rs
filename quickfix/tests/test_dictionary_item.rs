@@ -14,6 +14,8 @@ fn test_build() {
         &SocketNodelay(false),
         &SocketSendBufferSize(4096),
         &SocketReceiveBufferSize(8192),
+        &SocketAcceptMaxConnections(64),
+        &SocketAcceptLogonTimeout(10),
         &ReconnectInterval(20),
         &HeartBtInt(30),
         &SendRedundantResendRequests(true),
@@ -81,6 +83,8 @@ fn test_build() {
     assert_eq!(dict.get("SocketNodelay"), Ok(false));
     assert_eq!(dict.get("SocketSendBufferSize"), Ok(4096));
     assert_eq!(dict.get("SocketReceiveBufferSize"), Ok(8192));
+    assert_eq!(dict.get("SocketAcceptMaxConnections"), Ok(64));
+    assert_eq!(dict.get("SocketAcceptLogonTimeout"), Ok(10));
 
     assert_eq!(dict.get("ReconnectInterval"), Ok(20));
     assert_eq!(dict.get("HeartBtInt"), Ok(30));

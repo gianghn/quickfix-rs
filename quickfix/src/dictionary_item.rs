@@ -102,6 +102,23 @@ impl_dictionary_item!(SocketAcceptHost as String);
 pub struct AllowedRemoteAddresses<'a>(pub &'a str);
 impl_dictionary_item!(AllowedRemoteAddresses as String);
 
+/// The most connections open at once on an acceptor port, logged on or not (KRX fork). Absent, no
+/// cap. A connection beyond it is closed at once, and `Connection from A refused on port P:
+/// SocketAcceptMaxConnections (N) reached` is logged. It counts strangers and brokers alike, so set
+/// it well above the port's session count. 0, or above 999,999,999, makes `start()` fail with
+/// [`crate::QuickFixError::ConfigError`], as do two different values on one port.
+#[derive(Debug)]
+pub struct SocketAcceptMaxConnections(pub u32);
+impl_dictionary_item!(SocketAcceptMaxConnections as checked i32);
+
+/// Seconds a new connection on an acceptor port has to name its session (KRX fork). Absent, no
+/// limit. Then it is closed, and `No Logon from A on port P within SocketAcceptLogonTimeout (S s)`
+/// is logged; checked about once a second. 0, or above 999,999,999, makes `start()` fail with
+/// [`crate::QuickFixError::ConfigError`], as do two different values on one port.
+#[derive(Debug)]
+pub struct SocketAcceptLogonTimeout(pub u32);
+impl_dictionary_item!(SocketAcceptLogonTimeout as checked i32);
+
 /// Initiator port to connect to.
 #[derive(Debug)]
 pub struct SocketConnectPort(pub u16);

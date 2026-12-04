@@ -1,8 +1,9 @@
 //! Scenarios of `tests/features`, run by cucumber-rs: `acceptor_bind.feature` (`SocketAcceptHost`;
 //! KRX fork, gateway review B6) and `allowed_addresses.feature` (`AllowedRemoteAddresses`; the B6
-//! follow-up). One binary, so every helper of `bind_support` is used.
+//! follow-up) and `acceptor_limits.feature` (`SocketAcceptMaxConnections`,
+//! `SocketAcceptLogonTimeout`; V1 16, S-5). One binary, so every helper of `bind_support` is used.
 
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, TcpStream};
 use std::time::Duration;
 
 use bind_support::*;
@@ -14,6 +15,9 @@ mod bind_support;
 const LOGON_WAIT: Duration = Duration::from_secs(10);
 /// The broker redials every second: three tries.
 const REFUSED_WAIT: Duration = Duration::from_secs(3);
+/// A one-second logon time is checked about once a second: closed well within five.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
+const STILL_WAIT: Duration = Duration::from_millis(500);
 const BROKER: &str = "BROKER";
 /// Needs a second IPv4 address on this host: always on Linux (127.0.0.2), only with a network
 /// elsewhere (macOS answers only 127.0.0.1 unless aliased).
@@ -26,6 +30,11 @@ struct BindWorld {
     host: String,
     /// `AllowedRemoteAddresses` of the broker's session; when set, the port is not bound.
     allowed: Option<String>,
+    /// The port's `SocketAcceptMaxConnections` and `SocketAcceptLogonTimeout`; when either is set,
+    /// the port is not bound.
+    max_connections: Option<u32>,
+    logon_timeout: Option<u32>,
+    stranger: Option<TcpStream>,
     broker: Option<Engine>,
     gateway: Option<Engine>,
     connected: Option<bool>,
@@ -68,11 +77,84 @@ fn allow(world: &mut BindWorld, allowed: &str) {
     world.allowed = Some(allowed.to_owned());
 }
 
-/// The gateway of the scenario: bound to its host, or limited to its allowed addresses.
+#[given("a broker port that takes one connection, held by the logged-on broker")]
+fn port_held_by_broker(world: &mut BindWorld) {
+    world.port = free_port();
+    world.max_connections = Some(1);
+    let gateway = start(world).expect("gateway starts");
+    world.broker = Some(start_broker(BROKER, "127.0.0.1", world.port).expect("broker starts"));
+    assert!(wait_until(LOGON_WAIT, || gateway.is_logged_on()));
+    world.gateway = Some(gateway);
+}
+
+#[given("a broker port that gives a connection one second to log on")]
+fn port_with_logon_time(world: &mut BindWorld) {
+    world.port = free_port();
+    world.logon_timeout = Some(1);
+    world.gateway = Some(start(world).expect("gateway starts"));
+}
+
+#[given("a broker port whose connection cap is zero")]
+fn port_with_zero_cap(world: &mut BindWorld) {
+    world.port = free_port();
+    world.max_connections = Some(0);
+}
+
+#[given("a broker port whose logon time is zero")]
+fn port_with_zero_logon_time(world: &mut BindWorld) {
+    world.port = free_port();
+    world.logon_timeout = Some(0);
+}
+
+/// The gateway of the scenario: limited, bound to its host, or limited to its allowed addresses.
 fn start(world: &BindWorld) -> Result<Engine, QuickFixError> {
+    if world.max_connections.is_some() || world.logon_timeout.is_some() {
+        return start_gateway_limited(
+            world.port,
+            BROKER,
+            world.max_connections,
+            world.logon_timeout,
+        );
+    }
     match &world.allowed {
         Some(allowed) => start_gateway_allowing(world.port, BROKER, allowed),
         None => start_gateway(world.port, &[(BROKER, &world.host)]),
+    }
+}
+
+#[when("a stranger connects")]
+#[when("a stranger connects and sends nothing")]
+fn stranger_connects(world: &mut BindWorld) {
+    let stranger = TcpStream::connect((Ipv4Addr::LOCALHOST, world.port)).expect("port accepts");
+    world.stranger = Some(stranger);
+}
+
+#[then("the stranger's connection is closed")]
+fn stranger_closed(world: &mut BindWorld) {
+    let stranger = world.stranger.as_mut().expect("a stranger");
+    assert!(closed_within(stranger, CLOSE_WAIT));
+}
+
+#[then("the broker's session stays logged on")]
+fn broker_stays(world: &mut BindWorld) {
+    let gateway = world.gateway.as_ref().expect("a gateway");
+    assert!(!wait_until(STILL_WAIT, || !gateway.is_logged_on()));
+}
+
+#[then("it stops with a configuration error that names the connection cap setting")]
+fn cap_config_error(world: &mut BindWorld) {
+    config_error_naming(world, "SocketAcceptMaxConnections");
+}
+
+#[then("it stops with a configuration error that names the logon time setting")]
+fn logon_time_config_error(world: &mut BindWorld) {
+    config_error_naming(world, "SocketAcceptLogonTimeout");
+}
+
+fn config_error_naming(world: &mut BindWorld, setting: &str) {
+    match world.start_error.take() {
+        Some(QuickFixError::ConfigError(text)) => assert!(text.contains(setting), "{text}"),
+        other => panic!("want ConfigError, got {other:?}"),
     }
 }
 
