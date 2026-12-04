@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.6 (KRX fork, krx/main, not published to crates.io)
+
+### Added
+
+- `libquickfix` pinned at the C++ fork's `krx/main` @ `db032ec7` (C++ #78, V1 phase 16; F13,
+  S-5): two per-port acceptor settings. `SocketAcceptMaxConnections=N` closes a connection
+  accepted while N are open on its port, logging `Connection from A refused on port P:
+  SocketAcceptMaxConnections (N) reached`. `SocketAcceptLogonTimeout=S` closes a connection whose
+  first message has not named a session S seconds after it was accepted, logging `No Logon from A
+  on port P within SocketAcceptLogonTimeout (S s)`. Absent, nothing changes. 0, a value above
+  999,999,999, or two values on one port make `start()` fail with `QuickFixError::ConfigError`;
+  the SSL acceptors refuse both. The cap counts strangers and brokers alike: set it well above the
+  port's session count. Typed items: `dictionary_item::SocketAcceptMaxConnections`,
+  `dictionary_item::SocketAcceptLogonTimeout`.
+- The threaded acceptor logs a port above 32767 as configured (it logged 50001 as -15535; F13).
+- Scenarios `tests/features/acceptor_limits.feature`, run by the `acceptor_bind` binary.
+
 ## 0.4.5 (KRX fork, krx/main, not published to crates.io)
 
 ### Added
